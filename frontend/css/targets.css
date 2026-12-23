@@ -1,0 +1,265 @@
+.tg-panel + .tg-panel {
+  margin-top: 22px;
+}
+
+.tg-table td,
+.tg-table th {
+  vertical-align: middle;
+}
+
+.tg-table .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tg-table td.num small {
+  display: block;
+}
+
+.tg-table tr.tg-year td {
+  padding: 14px 16px 6px;
+  color: var(--text-muted);
+  font-size: 0.85em;
+}
+
+.tg-table tr.tg-year strong {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.tg-table tbody tr.tg-row {
+  transition: background 0.2s ease;
+}
+
+.tg-table tbody tr.tg-row:hover {
+  background: var(--blue-tint);
+}
+
+.tg-table tr.row-editing td {
+  background: var(--sky-tint);
+}
+
+.tg-table .action-cell {
+  white-space: nowrap;
+}
+
+.rule-list {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 18px 20px 22px;
+}
+
+.rule-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1.4fr) 150px minmax(0, 1.2fr) auto;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 16px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  box-shadow: var(--neu-raised-sm);
+  animation: fade-up 0.35s ease both;
+  transition: opacity var(--transition), box-shadow var(--transition);
+}
+
+.rule-row.skeleton {
+  display: block;
+  height: 86px;
+}
+
+.rule-row.inactive {
+  box-shadow: var(--neu-inset-sm);
+}
+
+.rule-row.inactive .rule-main,
+.rule-row.inactive .rule-threshold,
+.rule-row.inactive .rule-preview {
+  opacity: 0.6;
+}
+
+.rule-row.busy {
+  opacity: 0.6;
+  pointer-events: none;
+}
+
+.rule-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.rule-main strong {
+  font-size: 0.9em;
+  font-weight: 600;
+  word-break: break-word;
+}
+
+.rule-main small {
+  color: var(--text-muted);
+  font-size: 0.75em;
+}
+
+.rule-threshold {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rule-threshold label {
+  color: var(--text-muted);
+  font-size: 0.72em;
+  font-weight: 500;
+}
+
+.rule-threshold input {
+  padding: 7px 30px 7px 12px;
+  font-size: 0.9em;
+}
+
+.rule-preview {
+  display: flex;
+  gap: 8px;
+  font-size: 0.78em;
+  line-height: 1.45;
+}
+
+.rule-preview i {
+  margin-top: 3px;
+}
+
+.rule-preview.warn i { color: var(--warning); }
+.rule-preview.ok i   { color: var(--success); }
+.rule-preview.none   { color: var(--text-muted); }
+.rule-preview.none i { color: var(--accent-light); }
+
+.rule-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.rule-actions .btn-primary.btn-small {
+  padding: 7px 14px;
+  font-size: 0.82em;
+}
+
+.rule-add .rule-preview {
+  margin-top: 10px;
+}
+
+.switch {
+  position: relative;
+  display: inline-block;
+  width: 42px;
+  height: 24px;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.switch input {
+  position: absolute;
+  opacity: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  cursor: pointer;
+}
+
+.switch-track {
+  position: absolute;
+  inset: 0;
+  border-radius: 24px;
+  background: var(--surface-hover);
+  box-shadow: var(--neu-inset-sm);
+  transition: background var(--transition);
+  pointer-events: none;
+}
+
+.switch-track::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+  transition: transform var(--transition);
+}
+
+.switch input:checked + .switch-track {
+  background: var(--accent);
+}
+
+.switch input:checked + .switch-track::after {
+  transform: translateX(18px);
+}
+
+.switch input:focus-visible + .switch-track {
+  outline: 2px solid var(--accent-light);
+  outline-offset: 2px;
+}
+
+.switch input:disabled,
+.switch input:disabled + .switch-track {
+  cursor: not-allowed;
+  opacity: 0.7;
+}
+
+@media (max-width: 1250px) {
+  .rule-row {
+    grid-template-columns: auto minmax(0, 1fr) 150px auto;
+  }
+
+  .rule-actions {
+    grid-column: 4;
+    grid-row: 1;
+  }
+
+  .rule-preview {
+    grid-column: 2 / -1;
+    grid-row: 2;
+  }
+}
+
+@media (max-width: 600px) {
+  .rule-list {
+    padding: 14px 12px;
+  }
+
+  .rule-row {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 10px 12px;
+  }
+
+  .rule-threshold,
+  .rule-preview,
+  .rule-actions {
+    grid-column: 1 / -1;
+    grid-row: auto;
+  }
+
+  .rule-actions {
+    justify-content: flex-start;
+  }
+}
+
+.rule-add-more {
+  padding: 16px 20px 18px;
+  border-top: 1px solid var(--border);
+}
+
+.rule-add-more[open] > summary {
+  margin-bottom: 4px;
+}
+
+.rule-add-more .tg-form {
+  padding: 0;
+  border-bottom: 0;
+  background: none;
+}

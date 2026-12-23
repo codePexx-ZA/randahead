@@ -1,0 +1,441 @@
+import { checkUpload, deleteUpload, downloadTemplate as fetchTemplate, previewUpload, submitUpload as sendUpload } from "./api.js?v=3";
+import { formatDate, randFormat } from "./format.js";
+import {
+  MAX_HISTORY_YEARS, SCALE_LABELS, buildSubmissionPayload, checkPreview, describeChange, fileExtension, historyChange,
+  isResolved, planHistory, uploadPeriods, yearList,
+} from "./importer.js";
+import { emit, on, reloadUploads, state, subtotalName } from "./store.js";
+import { showToast } from "./toast.js";
+import { checksHtml, chip, confirmDelete, emptyRow, headingRow, html, raw, sheetCells, withBusy } from "./ui.js";
+
+const UPLOAD_MAX_BYTES = 32 * 1024 * 1024;
+const UPLOAD_TYPES = [".xlsx", ".csv"];
+const TEMPLATE_FILE_NAME = "RandAhead_income_statement_template.xlsx";
+const UNREADABLE_TYPES = [".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".tif", ".tiff"];
+const UPLOAD_STATUS = {
+  active: "In use",
+  superseded: "Replaced",
+};
+const NEW_UPLOAD_ID = "new";
+
+const upload = {
+  preview: null,
+  statement: null,
+  statementToken: 0,
+  check: null,
+  highlightId: null,
+  confirmId: null,
+};
+
+function goToStep(step) {
+  [1, 2, 3].forEach((n) => (document.getElementById(`uploadStep${n}`).hidden = n !== step));
+  document.querySelectorAll("#uploadSteps .step").forEach((li) => {
+    const n = Number(li.dataset.step);
+    li.classList.toggle("active", n === step);
+    li.classList.toggle("done", n < step);
+    li.querySelector(".step-dot").innerHTML = n < step ? '<i class="fas fa-check"></i>' : n;
+  });
+}
+
+async function handleFile(file) {
+  if (!file) return;
+  const ext = fileExtension(file.name);
+
+  if (UNREADABLE_TYPES.includes(ext)) {
+    showToast("PDFs and images can't be read. Export the statement from Excel or your accounting software as .xlsx or .csv.", "error", 6000);
+    return;
+  }
+  if (ext === ".xls") {
+    showToast("Old .xls files can't be read. Open the file in Excel and save it as .xlsx (or .csv).", "error", 6000);
+    return;
+  }
+  if (!UPLOAD_TYPES.includes(ext)) {
+    showToast("Please choose an Excel (.xlsx) or CSV file.", "error");
+    return;
+  }
+  if (file.size > UPLOAD_MAX_BYTES) {
+    showToast("That file is over 32 MB. Remove extra sheets or images and try again.", "error");
+    return;
+  }
+
+  const zone = document.getElementById("dropzone");
+  zone.classList.add("loading");
+  try {
+    upload.preview = await previewUpload(file);
+    upload.statement = upload.preview.statement;
+    upload.statementToken++;
+    renderPreview();
+    goToStep(2);
+  } catch (err) {
+    showToast(err.message, "error", 6000);
+  } finally {
+    zone.classList.remove("loading");
+    document.getElementById("fileInput").value = "";
+  }
+}
+
+function downloadTemplate(e) {
+  return withBusy(e.currentTarget, async () => {
+    try {
+      const url = URL.createObjectURL(await fetchTemplate());
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = TEMPLATE_FILE_NAME;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  });
+}
+
+function setupDropzone() {
+  const zone = document.getElementById("dropzone");
+  const input = document.getElementById("fileInput");
+
+  input.addEventListener("change", () => handleFile(input.files[0]));
+
+  zone.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      input.click();
+    }
+  });
+
+  ["dragenter", "dragover"].forEach((type) =>
+    zone.addEventListener(type, (e) => {
+      e.preventDefault();
+      zone.classList.add("dragging");
+    })
+  );
+  ["dragleave", "drop"].forEach((type) =>
+    zone.addEventListener(type, () => zone.classList.remove("dragging"))
+  );
+  zone.addEventListener("drop", (e) => {
+    e.preventDefault();
+    handleFile(e.dataTransfer.files[0]);
+  });
+}
+
+function renderPreview() {
+  const p = upload.preview;
+  const lineCount = p.rows.filter((r) => r.kind === "line").length;
+  const scaleNote = p.scaleHint ? `scale found in the file ("${p.scaleHint}")` : "no scale in the file, please confirm";
+
+  document.getElementById("previewFile").textContent = p.fileName;
+  document.getElementById("previewMeta").textContent = `${yearList(p.years)} · ${lineCount} lines · ${scaleNote}`;
+  const ai = document.getElementById("previewAi");
+  ai.textContent = p.aiRan ? "AI ran" : "AI did not run";
+  ai.className = p.aiRan ? "badge ok" : "badge";
+
+  document.getElementById("scaleSelect").innerHTML = html`${Object.entries(SCALE_LABELS)
+    .map(([value, label]) => html`<option value="${value}"${Number(value) === p.scale ? " selected" : ""}>${label}</option>`)}`;
+
+  document.getElementById("confirmCheck").checked = false;
+  renderMapTable();
+  refreshChecks();
+}
+
+function option(value, label, selected) {
+  return html`<option value="${value}"${selected ? " selected" : ""}>${label}</option>`;
+}
+
+function categoryOptions(selected) {
+  return html`${state.definitions.categories.map((c) => option(c.code, c.name, c.code === selected))}`;
+}
+
+function mappingControls(row) {
+  const m = row.mapping;
+  let choice = "";
+  if (m) choice = m.type === "single" ? m.category : m.type;
+  else if (row.status === "cross") choice = "split";
+
+  const parts = m?.type === "split"
+    ? m.parts
+    : (row.candidates || []).map((category) => ({ category, percent: "" }));
+  const blank = { category: "", percent: "" };
+  const [first = blank, second = blank] = parts;
+
+  return html`
+    <select class="map-select" aria-label="Category for ${row.label}">
+      ${option("", "Choose a category…", choice === "")}
+      <optgroup label="Categories">${categoryOptions(choice)}</optgroup>
+      <optgroup label="Other">
+        ${option("split", "Split between two categories…", choice === "split")}
+        ${option("ignore", "Not part of the income statement", choice === "ignore")}
+      </optgroup>
+    </select>
+    <div class="split-editor"${choice === "split" ? "" : " hidden"}>
+      <div class="split-row">
+        <select class="split-cat" aria-label="First category">${option("", "Category…", !first.category)}${categoryOptions(first.category)}</select>
+        <input class="split-pct" type="number" min="1" max="99" step="1" value="${first.percent}" placeholder="%" aria-label="Percent to the first category" />
+        <span>%</span>
+      </div>
+      <div class="split-row">
+        <select class="split-cat" aria-label="Second category">${option("", "Category…", !second.category)}${categoryOptions(second.category)}</select>
+        <output class="split-rest">${first.percent ? 100 - first.percent : "–"}</output>
+        <span>%</span>
+      </div>
+    </div>`;
+}
+
+function renderMapTable() {
+  const p = upload.preview;
+  const cols = p.years.length + 3;
+
+  const head = html`<thead><tr>
+    <th>Line (as in file)</th>
+    ${p.years.map((y) => html`<th class="num">${y}</th>`)}
+    <th>Category</th><th>Status</th></tr></thead>`;
+
+  const dataRow = (row, map, status = "") => html`<tr class="row-${row.kind}" data-id="${row.id}"><td>${row.label}</td>${sheetCells(row.values)}
+      <td class="map-cell">${map}</td>
+      <td class="status-cell">${status}</td></tr>`;
+
+  const body = p.rows.map((row) => {
+    if (row.kind === "heading") return headingRow(row.label, cols);
+    if (row.kind === "subtotal") {
+      return dataRow(row, html`<span class="map-fixed"><i class="fas fa-calculator"></i> Checks ${subtotalName(row.subtotal).toLowerCase()}</span>`);
+    }
+    if (row.kind === "total") {
+      return dataRow(row, raw('<span class="map-fixed">Total line, not needed</span>'), chip("muted", "Skipped", "fa-minus", "RandAhead recalculates totals itself"));
+    }
+    return dataRow(row, mappingControls(row));
+  });
+
+  const table = document.getElementById("mapTable");
+  table.innerHTML = html`${head}<tbody>${body}</tbody>`;
+  table.querySelectorAll("tr.row-line").forEach(updateRowStatus);
+}
+
+function rowStatus(row) {
+  const m = row.mapping;
+  if (m?.invalid) return chip("warn", "Check the split", "fa-pen", "Pick two different categories and a % from 1 to 99");
+  if (!m && row.status === "cross") return chip("warn", "Split or choose one", "fa-code-branch", "This line covers more than one category");
+  if (!m) return chip("warn", "Choose a category", "fa-circle-question", "We don't recognise this label yet");
+  if (m.type === "ignore") return chip("muted", "Not used", "fa-minus");
+  if (row.changed) return chip("info", "Your choice", "fa-user-check", "Remembered for your next upload");
+  if (row.status === "remembered") return chip("info", "Remembered", "fa-bookmark", "Chosen on an earlier upload");
+  return chip("ok", "Matched", "fa-check", "Recognised from the label");
+}
+
+function updateRowStatus(tr) {
+  const row = upload.preview.rows[Number(tr.dataset.id)];
+  tr.querySelector(".status-cell").innerHTML = rowStatus(row);
+  tr.classList.toggle("needs-input", !isResolved(row.mapping));
+}
+
+function readMapping(cell) {
+  const choice = cell.querySelector(".map-select").value;
+  if (!choice) return null;
+  if (choice === "ignore") return { type: "ignore" };
+  if (choice !== "split") return { type: "single", category: choice };
+
+  const [a, b] = [...cell.querySelectorAll(".split-cat")].map((s) => s.value);
+  const pct = Math.round(Number(cell.querySelector(".split-pct").value));
+  const pctOk = pct >= 1 && pct <= 99;
+  cell.querySelector(".split-rest").textContent = pctOk ? 100 - pct : "–";
+
+  const mapping = { type: "split", parts: [{ category: a, percent: pct }, { category: b, percent: 100 - pct }] };
+  if (!a || !b || a === b || !pctOk) mapping.invalid = true;
+  return mapping;
+}
+
+function onMappingEdit(e) {
+  const tr = e.target.closest("tr.row-line");
+  if (!tr) return;
+  const row = upload.preview.rows[Number(tr.dataset.id)];
+  const cell = tr.querySelector(".map-cell");
+
+  cell.querySelector(".split-editor").hidden = cell.querySelector(".map-select").value !== "split";
+  row.mapping = readMapping(cell);
+  row.changed = true;
+  updateRowStatus(tr);
+  refreshStatement();
+}
+
+async function refreshStatement() {
+  const p = upload.preview;
+  const token = ++upload.statementToken;
+  upload.statement = null;
+  refreshChecks();
+  if (!p.rows.every((r) => r.kind !== "line" || isResolved(r.mapping))) return;
+  try {
+    const statement = await checkUpload(buildSubmissionPayload(p, null));
+    if (token !== upload.statementToken) return;
+    upload.statement = statement;
+    refreshChecks();
+  } catch (err) {
+    if (token === upload.statementToken) showToast(err.message, "error");
+  }
+}
+
+function previewChange() {
+  const p = upload.preview;
+  return historyChange(state.uploads ?? [], { id: NEW_UPLOAD_ID, fileName: p.fileName, periods: p.years, status: "new" });
+}
+
+function renderHistoryPlan(change) {
+  const { years, sourceOf } = change.after;
+  const replaced = Object.fromEntries(change.replaced.map((r) => [r.year, r.from]));
+  const cells = years.map((y) => {
+    const source = sourceOf[y];
+    if (source.id === NEW_UPLOAD_ID) {
+      const note = replaced[y] ? `replaces ${replaced[y].fileName}` : "new year";
+      return html`<td class="plan-new">This file<small>${note}</small></td>`;
+    }
+    return html`<td>${source.fileName}<small>already saved</small></td>`;
+  });
+
+  document.getElementById("historyPlan").innerHTML = html`
+    <p class="plan-title">Your history once this file is saved</p>
+    <div class="table-wrap">
+      <table class="plan-table">
+        <thead><tr>${years.map((y) => html`<th>${y}</th>`)}</tr></thead>
+        <tbody><tr>${cells}</tr></tbody>
+      </table>
+    </div>`;
+}
+
+function refreshChecks() {
+  const p = upload.preview;
+  const change = previewChange();
+  const result = checkPreview(p, change, upload.statement);
+  upload.check = result;
+  renderHistoryPlan(change);
+
+  document.getElementById("previewChecks").innerHTML = checksHtml(result.items);
+
+  document.querySelectorAll("#mapTable tr.row-subtotal").forEach((tr) => {
+    const row = p.rows[Number(tr.dataset.id)];
+    const cell = tr.querySelector(".status-cell");
+    const check = result.subtotals?.[row.subtotal];
+    if (!check) {
+      cell.innerHTML = chip("muted", "Pick one", "fa-hand-pointer", "Choose every category first");
+    } else if (check.matches) {
+      cell.innerHTML = chip("ok", "Matches", "fa-check");
+    } else {
+      const i = check.diffs.findIndex((d) => Math.abs(d) > p.scale);
+      cell.innerHTML = chip("bad", `Off by ${randFormat.format(Math.abs(check.diffs[i]))} in ${p.years[i]}`, "fa-xmark");
+    }
+  });
+
+  updateSubmitState();
+}
+
+function updateSubmitState() {
+  const confirmed = document.getElementById("confirmCheck").checked;
+  document.getElementById("submitUploadBtn").disabled = !(upload.check?.ready && confirmed);
+}
+
+async function submitUpload() {
+  const btn = document.getElementById("submitUploadBtn");
+  const p = upload.preview;
+  btn.disabled = true;
+  btn.classList.add("busy");
+
+  try {
+    const change = previewChange();
+    const created = await sendUpload(buildSubmissionPayload(p));
+    document.getElementById("doneText").textContent =
+      `${yearList(p.years)} from ${p.fileName} is saved and in use now. ${describeChange(change)}`;
+
+    upload.preview = null;
+    goToStep(3);
+    showToast("Statement saved.", "success");
+    upload.highlightId = created.id;
+    await reloadUploads().catch((err) => showToast(err.message, "error"));
+    await emit("reload");
+  } catch (err) {
+    showToast(err.message, "error");
+    updateSubmitState();
+  } finally {
+    btn.classList.remove("busy");
+  }
+}
+
+function renderUploads() {
+  const highlightId = upload.highlightId;
+  upload.highlightId = null;
+  const uploads = state.uploads;
+  const table = document.getElementById("uploadsTable");
+  if (!uploads.length) {
+    table.innerHTML = emptyRow("No uploads yet. Your first upload will appear here.");
+    return;
+  }
+
+  const plan = planHistory(uploads.filter((u) => u.status === "active"));
+  const usage = (u) => {
+    const used = plan.years.filter((y) => plan.sourceOf[y] === u);
+    return used.length ? `Used for ${yearList(used)}` : `Not used: only the latest ${MAX_HISTORY_YEARS} years are kept`;
+  };
+
+  const rows = uploads.map((u) => {
+    const replacer = u.status === "superseded" && uploads.find((x) => x.id === u.supersededBy);
+    const detail = u.status === "active" ? usage(u) : replacer ? `Replaced by ${replacer.fileName}` : "";
+
+    const remove = upload.confirmId === u.id
+      ? confirmDelete("Delete this upload?", "upload", u.id)
+      : html`<button type="button" class="btn-danger btn-small" data-action="ask-delete-upload" data-id="${u.id}">Delete</button>`;
+    return html`<tr class="${u.id === highlightId ? "row-new" : ""}">
+      <td><i class="fas fa-file-lines file-icon"></i>${u.fileName}</td>
+      <td>${yearList(uploadPeriods(u))}</td>
+      <td>${formatDate(u.submittedOn)}<small>${u.submittedBy}</small></td>
+      <td><span class="badge ${u.status}">${UPLOAD_STATUS[u.status] || u.status}</span><small>${detail}</small></td>
+      <td>${remove}</td></tr>`;
+  });
+
+  table.innerHTML = html`<thead><tr><th>File</th><th>Years</th><th>Uploaded</th><th>Status</th><th></th></tr></thead><tbody>${rows}</tbody>`;
+}
+
+async function removeUpload(id) {
+  try {
+    const result = await deleteUpload(id);
+    upload.confirmId = null;
+    showToast(result.message, "success");
+    await emit("reload");
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}
+
+function onUploadClick(event) {
+  const button = event.target.closest("[data-action]");
+  if (!button) return;
+  const action = button.dataset.action;
+  if (action === "ask-delete-upload") upload.confirmId = button.dataset.id;
+  else if (action === "keep-upload") upload.confirmId = null;
+  else if (action === "delete-upload") return removeUpload(button.dataset.id);
+  else return;
+  renderUploads();
+}
+
+function renderUploadsIfLoaded() {
+  if (state.uploads) renderUploads();
+}
+
+export function setup() {
+  ["dragover", "drop"].forEach((type) => window.addEventListener(type, (e) => e.preventDefault()));
+  on("uploads", renderUploadsIfLoaded);
+
+  setupDropzone();
+  document.getElementById("uploadsTable").addEventListener("click", onUploadClick);
+  goToStep(1);
+  document.getElementById("templateBtn").addEventListener("click", downloadTemplate);
+
+  const table = document.getElementById("mapTable");
+  table.addEventListener("change", onMappingEdit);
+  table.addEventListener("input", (e) => {
+    if (e.target.classList.contains("split-pct")) onMappingEdit(e);
+  });
+
+  document.getElementById("scaleSelect").addEventListener("change", (e) => {
+    upload.preview.scale = Number(e.target.value);
+    refreshStatement();
+  });
+  document.getElementById("confirmCheck").addEventListener("change", updateSubmitState);
+  document.getElementById("submitUploadBtn").addEventListener("click", submitUpload);
+  ["changeFileBtn", "uploadAnotherBtn"].forEach((id) => document.getElementById(id).addEventListener("click", () => goToStep(1)));
+}
+
+export const refresh = renderUploadsIfLoaded;
